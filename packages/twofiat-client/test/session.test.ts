@@ -1,9 +1,26 @@
 import { describe, expect, test } from "vitest";
-import { TwoFiatAuthError, TwoFiatError, TwoFiatSession } from "../src/index.ts";
+import { TwoFiatAuthError, TwoFiatError, TwoFiatRateLimitError, TwoFiatSession } from "../src/index.ts";
 import { fakeFetch, json, requireSid, routes, sidCookie } from "./fake-fetch.ts";
 
 const TOKEN = "token1testtoken";
 const noSleep = async () => {};
+
+/** A clock that only moves when slept on or advanced, recording each sleep. */
+const fakeClock = () => {
+  let t = 1_000_000;
+  const delays: number[] = [];
+  return {
+    delays,
+    now: () => t,
+    sleep: async (ms: number) => {
+      delays.push(ms);
+      t += ms;
+    },
+    advance: (ms: number) => {
+      t += ms;
+    },
+  };
+};
 
 const exchangeIssuing = (...sids: string[]) => {
   let i = 0;
@@ -90,10 +107,157 @@ describe("TwoFiatSession", () => {
       sid: "s",
       fetch,
       sleep: async (ms) => void delays.push(ms),
+      minIntervalMs: 0,
     });
 
     expect(await session.get("cards")).toEqual([]);
     expect(delays).toEqual([500, 1000]);
+  });
+
+  test("retries 429s on their own, longer schedule", async () => {
+    const rateLimited = () => json({ error: "rate_limited" }, { status: 429 });
+    let n = 0;
+    const { fetch } = fakeFetch(
+      routes({
+        "GET cards": () => {
+          n++;
+          if (n <= 2) return rateLimited();
+          if (n === 3) return json({}, { status: 503 });
+          return json([]);
+        },
+      }),
+    );
+    const clock = fakeClock();
+    const session = new TwoFiatSession({
+      token: TOKEN,
+      sid: "s",
+      fetch,
+      ...clock,
+      minIntervalMs: 0,
+      rateLimitedIntervalMs: 0,
+    });
+
+    expect(await session.get("cards")).toEqual([]);
+    expect(clock.delays).toEqual([60_000, 90_000, 500]);
+  });
+
+  test("honours a Retry-After header, capped at two minutes", async () => {
+    let n = 0;
+    const { fetch } = fakeFetch(
+      routes({
+        "GET cards": () => {
+          n++;
+          if (n === 1) return json({}, { status: 429, headers: { "retry-after": "7" } });
+          if (n === 2) return json({}, { status: 429, headers: { "retry-after": "3600" } });
+          return json([]);
+        },
+      }),
+    );
+    const clock = fakeClock();
+    const session = new TwoFiatSession({ token: TOKEN, sid: "s", fetch, ...clock, minIntervalMs: 0 });
+
+    await session.get("cards");
+    expect(clock.delays).toEqual([7_000, 120_000]);
+  });
+
+  test("gives up on 429 with a rate-limit error once the schedule runs out", async () => {
+    const { fetch, calls } = fakeFetch(routes({ "GET cards": () => json({}, { status: 429 }) }));
+    const session = new TwoFiatSession({
+      token: TOKEN,
+      sid: "s",
+      fetch,
+      ...fakeClock(),
+      rateLimitDelaysMs: [1, 2],
+    });
+
+    const result = session.get("cards");
+    await expect(result).rejects.toBeInstanceOf(TwoFiatRateLimitError);
+    await expect(result).rejects.toMatchObject({ status: 429 });
+    expect(calls).toHaveLength(3);
+  });
+
+  test("reports each 429's wait, and the give-up, to onRateLimit", async () => {
+    const { fetch } = fakeFetch(routes({ "GET cards": () => json({}, { status: 429 }) }));
+    const events: unknown[] = [];
+    const session = new TwoFiatSession({
+      token: TOKEN,
+      sid: "s",
+      fetch,
+      ...fakeClock(),
+      rateLimitDelaysMs: [5_000, 15_000],
+      onRateLimit: (e) => void events.push(e),
+    });
+
+    await expect(session.get("cards")).rejects.toBeInstanceOf(TwoFiatRateLimitError);
+    expect(events).toEqual([
+      { path: "/api/v1/cards", waitMs: 5_000, totalWaitMs: 5_000 },
+      { path: "/api/v1/cards", waitMs: 15_000, totalWaitMs: 20_000 },
+      { path: "/api/v1/cards", waitMs: null, totalWaitMs: 20_000 },
+    ]);
+  });
+
+  test("keeps going through any number of 429s, as long as requests keep getting through", async () => {
+    let n = 0;
+    const { fetch, calls } = fakeFetch(
+      routes({ "GET cards": () => (++n % 2 === 1 ? json({}, { status: 429 }) : json([])) }),
+    );
+    const clock = fakeClock();
+    const session = new TwoFiatSession({
+      token: TOKEN,
+      sid: "s",
+      fetch,
+      ...clock,
+      rateLimitDelaysMs: [5_000],
+    });
+
+    for (let i = 0; i < 10; i++) await session.get("cards");
+    expect(calls).toHaveLength(20);
+  });
+
+  test("slows every later request once 2fiat has sent a 429", async () => {
+    let n = 0;
+    const { fetch } = fakeFetch(
+      routes({ "GET cards": () => (++n === 2 ? json({}, { status: 429 }) : json([])) }),
+    );
+    const clock = fakeClock();
+    const session = new TwoFiatSession({
+      token: TOKEN,
+      sid: "s",
+      fetch,
+      ...clock,
+      minIntervalMs: 250,
+      rateLimitedIntervalMs: 1_500,
+      rateLimitDelaysMs: [5_000],
+    });
+
+    await session.get("cards");
+    await session.get("cards"); // 250 ms pacing, a 429, the 5 s wait, then the retry gets through
+    await session.get("cards");
+    await session.get("cards");
+    expect(clock.delays).toEqual([250, 5_000, 1_500, 1_500]);
+  });
+
+  test("a rate-limited exchange is not reported as a rejected token", async () => {
+    const { fetch } = fakeFetch(routes({ "POST auth/exchange": () => json({}, { status: 429 }) }));
+    const session = new TwoFiatSession({ token: TOKEN, fetch, ...fakeClock(), rateLimitDelaysMs: [] });
+
+    const result = session.exchange();
+    await expect(result).rejects.toBeInstanceOf(TwoFiatRateLimitError);
+    await expect(result).rejects.not.toBeInstanceOf(TwoFiatAuthError);
+  });
+
+  test("spaces requests at least minIntervalMs apart", async () => {
+    const { fetch } = fakeFetch(routes({ "GET cards": () => json([]) }));
+    const clock = fakeClock();
+    const session = new TwoFiatSession({ token: TOKEN, sid: "s", fetch, ...clock, minIntervalMs: 250 });
+
+    await session.get("cards");
+    clock.advance(100);
+    await session.get("cards");
+    await session.get("cards");
+    clock.advance(400);
+    await session.get("cards");
+    expect(clock.delays).toEqual([150, 250]);
   });
 
   test("stops retrying after maxRetries", async () => {

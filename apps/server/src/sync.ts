@@ -227,6 +227,14 @@ export class SyncRunner {
       ...this.#session,
       token: this.#secrets.decrypt(account.tokenEnc),
       sid: sidValid && account.sidEnc ? this.#secrets.decrypt(account.sidEnc) : undefined,
+      onRateLimit: ({ path, waitMs, totalWaitMs }) => {
+        const waited = `${Math.round(totalWaitMs / 1000)}s waited in all`;
+        console.warn(
+          waitMs === null
+            ? `account ${accountId}: 2fiat rate limited ${path}; giving up (${waited})`
+            : `account ${accountId}: 2fiat rate limited ${path}; retrying in ${Math.round(waitMs / 1000)}s (${waited})`,
+        );
+      },
       onSid: (sid) => {
         this.#db
           .update(accounts)

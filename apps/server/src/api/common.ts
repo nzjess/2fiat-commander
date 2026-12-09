@@ -1,5 +1,5 @@
 import type { SessionOptions } from "@twofiat/client";
-import { TwoFiatAuthError } from "@twofiat/client";
+import { TwoFiatAuthError, TwoFiatRateLimitError } from "@twofiat/client";
 import { eq } from "drizzle-orm";
 import type { Context, ErrorHandler, MiddlewareHandler } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
@@ -82,6 +82,7 @@ function toApiError(err: Error): ApiError | undefined {
   if (err instanceof InvalidInviteError) return new ApiError(404, "invalid_invite", err.message);
   if (err instanceof SyncAlreadyRunningError) return new ApiError(409, "sync_running", err.message);
   if (err instanceof LedgerNotReadyError) return new ApiError(409, "ledger_not_ready", err.message);
+  if (err instanceof TwoFiatRateLimitError) return new ApiError(503, "rate_limited", err.message);
   if (err instanceof TwoFiatAuthError) return new ApiError(422, "token_rejected", "2fiat rejected the token");
   return undefined;
 }

@@ -34,7 +34,10 @@ const order = (id: string, createdAt: string) => ({
 
 const clientFor = (handlers: Parameters<typeof routes>[0]) => {
   const { fetch, calls } = fakeFetch(routes(handlers));
-  return { client: new TwoFiatClient(new TwoFiatSession({ token: "token1t", sid: "s", fetch })), calls };
+  return {
+    client: new TwoFiatClient(new TwoFiatSession({ token: "token1t", sid: "s", fetch, minIntervalMs: 0 })),
+    calls,
+  };
 };
 
 /**

@@ -1,5 +1,5 @@
 export { MAX_PAGE_SIZE, type OrderQuery, type TransactionQuery, TwoFiatClient } from "./client.ts";
-export { TwoFiatAuthError, TwoFiatError, TwoFiatSchemaError } from "./errors.ts";
+export { TwoFiatAuthError, TwoFiatError, TwoFiatRateLimitError, TwoFiatSchemaError } from "./errors.ts";
 export { dollarsToCents, parseCents } from "./normalize/money.ts";
 export { type NormalizeInput, normalize } from "./normalize/normalize.ts";
 export {
@@ -34,4 +34,10 @@ export {
   RawTransaction,
   RawTransactionPage,
 } from "./raw/schemas.ts";
-export { DEFAULT_BASE_URL, type Query, type SessionOptions, TwoFiatSession } from "./session.ts";
+export {
+  DEFAULT_BASE_URL,
+  type Query,
+  type RateLimitEvent,
+  type SessionOptions,
+  TwoFiatSession,
+} from "./session.ts";

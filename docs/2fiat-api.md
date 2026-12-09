@@ -17,6 +17,21 @@ amount) and **transfer** (between the account's own cards), show up in the data 
   `401 {"error":"Unauthorized"}`. On a 401, re-run the exchange.
 - Send a browser-like `user-agent`. A bare Node fetch had its connection dropped once.
 
+## Rate limiting
+
+- First seen 2026-12-08: `vccTransactions` answered `429` with body `{"error":"rate_limited"}`, a few seconds into a
+  full-history pull of back-to-back requests. Another sync of the same account had run from elsewhere just before, so the
+  limit may be per account or per IP; unknown.
+- The 429 carries no `Retry-After` and no `RateLimit-*` / `X-RateLimit-*` headers, so the window and budget are unknown.
+- Once limited, it stays so for a while: on 2026-12-09 a first sync (6 months, 3470 rows, 250 ms between requests) was
+  limited five times, and each time retries at 5, 15 and 30 s were refused and the one after a further 60 s got through.
+  So the limit lifts between 50 and 110 s after the first 429, which fits a one-or-two-minute window.
+- `TwoFiatSession` spaces requests at least 250 ms apart (`minIntervalMs`), and 1.5 s apart for the rest of the session
+  after the first 429 (`rateLimitedIntervalMs`). It retries a 429 after 60, 90 and 120 s (`rateLimitDelaysMs`),
+  honouring a `Retry-After` up to 2 minutes should one appear. Four 429s in a row on one request throw
+  `TwoFiatRateLimitError`; a request that gets through resets the count, so a slow pull that keeps progressing never
+  gives up. `onRateLimit` reports each 429, and the sync logs it.
+
 ## Endpoints (all `GET`, base `https://2fiat.com/api/v1/`)
 
 | Path                                                                                                  | Returns                                                                                                                |
