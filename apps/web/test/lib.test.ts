@@ -308,12 +308,12 @@ describe("access", () => {
 
     const card = accessOf({
       ...none,
-      cards: [{ logicalCardId: 1, role: "manager", permissions: ["card.view", "card.sync"] }],
+      cards: [{ logicalCardId: 1, role: "manager", permissions: ["card.view", "card.refreshBalance"] }],
     });
     expect(card.can("account.view")).toBe(false);
-    expect(card.canOnCard("card.sync", 1)).toBe(true);
+    expect(card.canOnCard("card.refreshBalance", 1)).toBe(true);
     expect(card.canOnCard("card.view", 2)).toBe(false);
-    expect(card.canOnAnyCard("card.sync")).toBe(true);
+    expect(card.canOnAnyCard("card.refreshBalance")).toBe(true);
     expect(card.canOnAnyCard("card.adjust")).toBe(false);
   });
 

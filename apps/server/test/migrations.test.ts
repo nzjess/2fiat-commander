@@ -39,7 +39,23 @@ function folderWith(...extra: string[]): string {
   return folder;
 }
 
-/** A database at the real baseline, with a user, an account and a card that all hang off each other. */
+/** A copy of the real migrations up to and including `tag`, as a database that old would have had them. */
+function folderUpTo(tag: string): string {
+  const folder = mkdtempSync(join(tmpdir(), "commander-migrations-"));
+  cpSync(REAL, folder, { recursive: true });
+  const journalPath = join(folder, "meta", "_journal.json");
+  const journal = JSON.parse(readFileSync(journalPath, "utf8"));
+  const keep = journal.entries.findIndex((e: { tag: string }) => e.tag === tag) + 1;
+  expect(keep).toBeGreaterThan(0);
+  journal.entries = journal.entries.slice(0, keep);
+  writeFileSync(journalPath, JSON.stringify(journal));
+  return folder;
+}
+
+/** The number of real migrations. */
+const REAL_MIGRATIONS = JSON.parse(readFileSync(join(REAL, "meta", "_journal.json"), "utf8")).entries.length;
+
+/** A database at the real migrations, with a user, an account and a card that all hang off each other. */
 function populated(): string {
   const path = join(mkdtempSync(join(tmpdir(), "commander-db-")), "commander.db");
   const db = openDb(path);
@@ -110,7 +126,7 @@ const copiesBeside = (path: string) => {
   return existsSync(dir) ? readdirSync(dir) : [];
 };
 
-const BEFORE = { accounts: 1, grants: 1, logical_cards: 1, cards: 1, migrations: 1 };
+const BEFORE = { accounts: 1, grants: 1, logical_cards: 1, cards: 1, migrations: REAL_MIGRATIONS };
 
 describe("migrations", () => {
   test("the baseline is frozen: schema changes are new migrations, never a regenerated baseline", () => {
@@ -139,7 +155,7 @@ describe("migrations", () => {
     expect(counts(copy).grants).toBe(0);
 
     client(openDb(path, { migrationsFolder: folderWith(rebuild) })).close();
-    expect(counts(path)).toEqual({ ...BEFORE, migrations: 2 });
+    expect(counts(path)).toEqual({ ...BEFORE, migrations: REAL_MIGRATIONS + 1 });
   });
 
   test("foreign keys are enforced afterwards, whether or not anything was pending", () => {
@@ -221,8 +237,31 @@ describe("migrations", () => {
     const folder = folderWith("ALTER TABLE users ADD COLUMN extra text");
     client(openDb(path, { migrationsFolder: folder })).close();
     client(openDb(path, { migrationsFolder: folder })).close();
-    expect(counts(path).migrations).toBe(2);
+    expect(counts(path).migrations).toBe(REAL_MIGRATIONS + 1);
     expect(copiesBeside(path)).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
+
+  test("0001_live_balances keeps a baseline database's cards, with no live balance yet", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const path = join(mkdtempSync(join(tmpdir(), "commander-db-")), "commander.db");
+    client(openDb(path, { migrationsFolder: folderUpTo("0000_init") })).close();
+    const old = new Database(path);
+    old.exec(`
+      INSERT INTO accounts (id, label, token_enc, token_hash, created_at) VALUES (1, 'main', 'x', 'h', '2026-01-01');
+      INSERT INTO logical_cards (id, account_id, name, created_at) VALUES (1, 1, 'Card', '2026-01-01');
+      INSERT INTO cards (account_id, logical_card_id, is_current, twofiat_id, alias, masked_number, currency, product,
+        raw, first_seen_at, updated_at)
+        VALUES (1, 1, 1, 'c1', 'Card', '5555', 'USD', 'Regular', '{}', '2026-01-01', '2026-01-01');
+    `);
+    old.close();
+
+    const db = openDb(path);
+    const rows = db.select().from(cards).all();
+    client(db).close();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ twofiatId: "c1", liveCents: null, liveAt: null });
+    expect(counts(path).migrations).toBe(REAL_MIGRATIONS);
     vi.restoreAllMocks();
   });
 });

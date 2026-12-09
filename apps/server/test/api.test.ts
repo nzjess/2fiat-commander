@@ -413,6 +413,36 @@ describe("syncs", () => {
 });
 
 describe("cards and balances", () => {
+  test("a live refresh shows the balance now beside the synced one, until a sync catches up", async () => {
+    const s = await synced();
+    const logical = async () =>
+      (await ok(s.account["logical-cards"].$get({ param: s.param }))).toSorted((x, y) => x.id - y.id);
+    expect((await s.cardsByTwofiatId()).get(CARD_A)?.live).toBeNull();
+    expect((await logical()).map((l) => l.live)).toEqual([null, null]);
+
+    s.twofiat.state.cards = [card({ id: CARD_A, balance: 10 }), card({ id: CARD_B, balance: 100 })];
+    s.clock.now = new Date("2026-10-20T12:05:00.000Z");
+    const res = await s.account.balances.$post({ param: s.param });
+    expect(res.status).toBe(204);
+
+    const a = (await s.cardsByTwofiatId()).get(CARD_A);
+    expect(a).toMatchObject({
+      reported: { cents: 1250 },
+      live: { cents: 1000, asOf: "2026-10-20T12:05:00.000Z" },
+      // Never reconciled: the gap is still the sync's.
+      balance: { reportedCents: 1250, gapCents: 0 },
+    });
+    const ofA = (await logical()).find((l) => l.cardIds.includes(a?.id as number));
+    expect(ofA).toMatchObject({
+      reportedCents: 1250,
+      live: { cents: 1000, asOf: "2026-10-20T12:05:00.000Z", sinceSyncCents: -250 },
+    });
+
+    s.clock.now = new Date("2026-10-20T12:10:00.000Z");
+    await s.runner.sync(s.accountId, "manual");
+    expect((await s.cardsByTwofiatId()).get(CARD_A)).toMatchObject({ reported: { cents: 1000 }, live: null });
+  });
+
   test("lists physical cards with their latest balance and opening balance", async () => {
     const s = await synced();
     const cards = await s.cardsByTwofiatId();

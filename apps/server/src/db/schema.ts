@@ -193,6 +193,12 @@ export const cards = sqliteTable(
      * it. Cleared when it's listed again.
      */
     missingSince: text("missing_since"),
+    /**
+     * The balance 2fiat's card list showed at the latest live refresh, and when. Shown only: never reconciled, since
+     * the rows behind it may not be synced yet. Null before the first refresh that listed the card.
+     */
+    liveCents: integer("live_cents"),
+    liveAt: text("live_at"),
     firstSeenAt: text("first_seen_at")
       .notNull()
       .$defaultFn(() => now()),

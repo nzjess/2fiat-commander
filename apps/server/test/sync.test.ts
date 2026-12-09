@@ -354,6 +354,96 @@ describe("SyncRunner", () => {
   });
 });
 
+describe("SyncRunner.refreshBalances", () => {
+  const pathsOf = (calls: { url: URL }[]) => calls.map((c) => c.url.pathname.replace(/^\/api\/v1\//, ""));
+
+  test("stores each known card's live balance with one request, and reconciles nothing", async () => {
+    const s = setup();
+    await s.runner.sync(s.accountId, "manual");
+    const before = {
+      syncs: s.db.select().from(syncs).all().length,
+      observations: s.db.select().from(balanceObservations).all().length,
+      snapshots: s.db.select().from(balanceSnapshots).all().length,
+      findings: s.db.select().from(findings).all(),
+    };
+    s.twofiat.state.cards = [
+      card({ id: CARD_A, balance: 9.25 }),
+      card({ id: CARD_B, balance: 100 }),
+      card({ id: "card-new", balance: 3 }),
+    ];
+    s.clock.now = new Date("2026-10-20T13:00:00.000Z");
+    s.twofiat.calls.length = 0;
+
+    await s.runner.refreshBalances(s.accountId);
+
+    expect(pathsOf(s.twofiat.calls)).toEqual(["cards"]);
+    const live = (id: string) => s.db.select().from(cards).where(eq(cards.twofiatId, id)).get();
+    expect(live(CARD_A)).toMatchObject({ liveCents: 925, liveAt: "2026-10-20T13:00:00.000Z" });
+    expect(live(CARD_B)).toMatchObject({ liveCents: 10000 });
+    expect(live("card-new")).toBeUndefined();
+    expect({
+      syncs: s.db.select().from(syncs).all().length,
+      observations: s.db.select().from(balanceObservations).all().length,
+      snapshots: s.db.select().from(balanceSnapshots).all().length,
+      findings: s.db.select().from(findings).all(),
+    }).toEqual(before);
+
+    // Even a later evaluation goes by the synced balance, not the live one.
+    const gaps = () =>
+      s.db
+        .select({ gap: balanceSnapshots.gapCents, reported: balanceSnapshots.reportedCents })
+        .from(balanceSnapshots)
+        .where(eq(balanceSnapshots.cardId, s.cardId(CARD_A)))
+        .all()
+        .at(-1);
+    const synced = gaps();
+    evaluate(s.db, s.accountId, { asOf: s.clock.now.toISOString() });
+    expect(gaps()).toEqual(synced);
+  });
+
+  test("asks 2fiat at most once a minute per account", async () => {
+    const s = setup();
+    await s.runner.sync(s.accountId, "manual");
+    s.twofiat.calls.length = 0;
+
+    await Promise.all([s.runner.refreshBalances(s.accountId), s.runner.refreshBalances(s.accountId)]);
+    s.clock.now = new Date(s.clock.now.getTime() + 59_000);
+    await s.runner.refreshBalances(s.accountId);
+    expect(pathsOf(s.twofiat.calls)).toEqual(["cards"]);
+
+    s.clock.now = new Date(s.clock.now.getTime() + 1_000);
+    await s.runner.refreshBalances(s.accountId);
+    expect(pathsOf(s.twofiat.calls)).toEqual(["cards", "cards"]);
+  });
+
+  test("doesn't wait out a 429, and a failure stands for the rest of the minute", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup();
+    await s.runner.sync(s.accountId, "manual");
+    let limited = 0;
+    const runner = new SyncRunner({
+      db: s.db,
+      secrets: s.secrets,
+      session: {
+        fetch: async (input, init) => {
+          if (new URL(String(input)).pathname.endsWith("/cards")) {
+            limited++;
+            return new Response(JSON.stringify({ error: "rate_limited" }), { status: 429 });
+          }
+          return s.twofiat.fetch(input, init);
+        },
+        sleep: async () => {},
+      },
+      now: () => s.clock.now,
+    });
+
+    await expect(runner.refreshBalances(s.accountId)).rejects.toMatchObject({ status: 429 });
+    await expect(runner.refreshBalances(s.accountId)).rejects.toMatchObject({ status: 429 });
+    expect(limited).toBe(1);
+    vi.restoreAllMocks();
+  });
+});
+
 describe("canonicalJson", () => {
   test("ignores key order at every depth", () => {
     expect(canonicalJson({ b: 1, a: { d: [2, { y: 1, x: 2 }], c: null } })).toBe(

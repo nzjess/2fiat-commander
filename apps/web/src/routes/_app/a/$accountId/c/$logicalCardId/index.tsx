@@ -21,6 +21,7 @@ import { AdjustmentList } from "../../../../../../components/Adjustments.tsx";
 import { CardFace } from "../../../../../../components/CardFace.tsx";
 import { CardSelect } from "../../../../../../components/CardPageHeader.tsx";
 import { FindingList } from "../../../../../../components/FindingList.tsx";
+import { LiveBalance } from "../../../../../../components/LiveBalance.tsx";
 import { AnchorLink } from "../../../../../../components/links.tsx";
 import { Amount } from "../../../../../../components/Money.tsx";
 import { SpendingChart } from "../../../../../../components/SpendingChart.tsx";
@@ -117,7 +118,7 @@ function LogicalCardPage() {
         />
       </Group>
       <Group align="flex-start" gap="xl">
-        <CardFace card={current} balanceCents={logical.reportedCents} width={340} />
+        <CardFace card={current} balanceCents={logical.live?.cents ?? logical.reportedCents} width={340} />
         <Stack gap={4}>
           <Group gap="xs">
             <Name accountId={accountId} logical={logical} canRename={access.can("cards.rename")} />
@@ -127,6 +128,7 @@ function LogicalCardPage() {
             {cardLabel(current)} · {current.product} · expires {formatMonth(current.expiresAt)}
             {!isActive(current) && ` · ${cardStatusLabel(current)?.toLowerCase()}`}
           </Text>
+          <LiveBalance logical={logical} />
           {members.length > 1 && (
             <Text c="dimmed" size="sm">
               Spans {members.length} physical cards: their history and balances count as one.
@@ -341,7 +343,7 @@ function Balances({ logical, current }: { logical: LogicalCard; current: Card })
   return (
     <Stack gap="xs">
       <SimpleGrid cols={{ base: 2, sm: 4 }}>
-        <Stat label="Reported by 2fiat">{money(b.reportedCents)}</Stat>
+        <Stat label="Reported at sync">{money(b.reportedCents)}</Stat>
         <Stat label="Ledger">{money(b.ledgerCents)}</Stat>
         <Stat label="Held">{money(b.holdsCents)}</Stat>
         <Stat label="Gap">{formatMoney(b.gapCents, { signed: true })}</Stat>

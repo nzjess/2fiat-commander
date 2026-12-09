@@ -112,6 +112,12 @@ function latestObservations(db: Db, cardIds: number[]) {
   );
 }
 
+function liveAfter(c: CardRow, reportedAt: string) {
+  return c.liveCents !== null && c.liveAt !== null && c.liveAt > reportedAt
+    ? { cents: c.liveCents, asOf: c.liveAt }
+    : null;
+}
+
 function cardDtos(db: Db, rows: CardRow[]) {
   const ids = rows.map((c) => c.id);
   const balances = latestSnapshots(db, ids);
@@ -144,6 +150,11 @@ function cardDtos(db: Db, rows: CardRow[]) {
      * one, from the card's details as fetched when the account was added.
      */
     reported: observed.get(c.id) ?? { cents: dollarsToCents(c.raw.balance), asOf: c.updatedAt },
+    /**
+     * What 2fiat's card list showed at the latest live refresh, when that's newer than `reported`; otherwise null,
+     * and `reported` is the balance now. Shown only, never reconciled: the rows behind it may not be synced yet.
+     */
+    live: liveAfter(c, observed.get(c.id)?.asOf ?? c.updatedAt),
     /** When 2fiat's card list first left the card out; null while it's listed. */
     missingSince: c.missingSince,
     /** As of the latest evaluation that saw the card; null before its first. */
@@ -184,6 +195,8 @@ function logicalCardDtos(db: Db, accountId: number, access: Access) {
     .all()
     .map((l) => {
       const own = members.filter((c) => c.logicalCardId === l.id);
+      const listed = own.filter((c) => c.missingSince === null);
+      const live = listed.flatMap((c) => (c.live ? [{ ...c.live, reportedCents: c.reported.cents }] : []));
       const known = own.flatMap((c) => (c.balance ? [c.balance] : []));
       const sum = (field: "reportedCents" | "ledgerCents" | "holdsCents" | "gapCents") =>
         known.reduce((total, b) => total + b[field], 0);
@@ -194,9 +207,22 @@ function logicalCardDtos(db: Db, accountId: number, access: Access) {
         cardIds: own.map((c) => c.id),
         currentCardId: own.find((c) => c.isCurrent)?.id ?? null,
         /** What 2fiat reports its listed physical cards hold, summed; a missing card's last balance isn't counted. */
-        reportedCents: own
-          .filter((c) => c.missingSince === null)
-          .reduce((total, c) => total + c.reported.cents, 0),
+        reportedCents: listed.reduce((total, c) => total + c.reported.cents, 0),
+        /**
+         * The balance now, from a live refresh newer than the last sync: `reportedCents` with each refreshed card's
+         * live balance in place of its synced one, and how far that has moved since. Null when nothing is newer.
+         */
+        live:
+          live.length === 0
+            ? null
+            : {
+                cents: listed.reduce((total, c) => total + (c.live ?? c.reported).cents, 0),
+                asOf: live
+                  .map((l) => l.asOf)
+                  .toSorted()
+                  .at(-1) as string,
+                sinceSyncCents: live.reduce((total, l) => total + l.cents - l.reportedCents, 0),
+              },
         /** The sum over its physical cards' latest balances; null while none has one. */
         balance:
           known.length === 0

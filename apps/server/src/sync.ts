@@ -6,10 +6,10 @@ import {
   TwoFiatClient,
   TwoFiatSession,
 } from "@twofiat/client";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { AccountArchivedError, SID_TTL_MS } from "./accounts.ts";
 import { type Db, IMMEDIATE } from "./db/db.ts";
-import { accounts, type SyncStage, syncs } from "./db/schema.ts";
+import { accounts, cards, type SyncStage, syncs } from "./db/schema.ts";
 import { type EvaluateResult, evaluate } from "./evaluate.ts";
 import { ingest, type Pull, planPull, upsertCards, windowStart } from "./ingest.ts";
 import { normalizeAccount } from "./ledger.ts";
@@ -27,6 +27,9 @@ export interface SyncRunnerOptions {
 }
 
 export type SyncRow = typeof syncs.$inferSelect;
+
+/** The least time between two live balance refreshes of one account: what 2fiat's own site seems to allow. */
+export const BALANCE_REFRESH_INTERVAL_MS = 60_000;
 
 export interface SyncOutcome {
   sync: SyncRow;
@@ -62,6 +65,8 @@ export class SyncRunner {
   readonly #session: SyncRunnerOptions["session"];
   readonly #now: () => Date;
   readonly #running = new Map<number, StartedSync>();
+  /** Each account's latest live balance refresh: when it started, and its outcome. */
+  readonly #balanceRefreshes = new Map<number, { at: number; done: Promise<void> }>();
 
   constructor(options: SyncRunnerOptions) {
     this.#db = options.db;
@@ -160,6 +165,34 @@ export class SyncRunner {
   }
 
   /**
+   * Fetches 2fiat's live balances for an account's cards with one request, and stores them on the cards it knows;
+   * a card it doesn't know yet waits for a sync. At most one refresh per account starts in any
+   * `BALANCE_REFRESH_INTERVAL_MS`: a call inside it gets that refresh's outcome, failure included, without asking 2fiat
+   * again. A 429 isn't waited out, since this is a quick look and another comes soon. Nothing is reconciled.
+   */
+  async refreshBalances(accountId: number): Promise<void> {
+    const now = this.#now().getTime();
+    const last = this.#balanceRefreshes.get(accountId);
+    if (last && now - last.at < BALANCE_REFRESH_INTERVAL_MS) return last.done;
+    const done = this.#refreshBalances(accountId);
+    this.#balanceRefreshes.set(accountId, { at: now, done });
+    return done;
+  }
+
+  async #refreshBalances(accountId: number): Promise<void> {
+    const client = new TwoFiatClient(this.#openSession(accountId, { rateLimitDelaysMs: [] }));
+    const listed = await client.listCards();
+    const at = this.#now().toISOString();
+    this.#db.transaction((q) => {
+      for (const card of listed)
+        q.update(cards)
+          .set({ liveCents: dollarsToCents(card.balance), liveAt: at })
+          .where(and(eq(cards.accountId, accountId), eq(cards.twofiatId, card.id)))
+          .run();
+    }, IMMEDIATE);
+  }
+
+  /**
    * Fetches an account's cards and stores them, with no rows and no balance observations: e.g. when it's added, so
    * its cards show (with 2fiat's balances) before the first sync. Read-only towards 2fiat. Returns the new cards.
    */
@@ -217,7 +250,7 @@ export class SyncRunner {
   }
 
   /** A session reusing the account's stored sid while it's valid, and storing any new one straight away. */
-  #openSession(accountId: number): TwoFiatSession {
+  #openSession(accountId: number, options: Partial<SessionOptions> = {}): TwoFiatSession {
     const account = this.#db.select().from(accounts).where(eq(accounts.id, accountId)).get();
     if (!account) throw new Error(`No account ${accountId}`);
     if (account.tokenEnc === null) throw new AccountArchivedError(accountId);
@@ -225,6 +258,7 @@ export class SyncRunner {
       account.sidEnc && account.sidExpiresAt && account.sidExpiresAt > this.#now().toISOString();
     return new TwoFiatSession({
       ...this.#session,
+      ...options,
       token: this.#secrets.decrypt(account.tokenEnc),
       sid: sidValid && account.sidEnc ? this.#secrets.decrypt(account.sidEnc) : undefined,
       onRateLimit: ({ path, waitMs, totalWaitMs }) => {

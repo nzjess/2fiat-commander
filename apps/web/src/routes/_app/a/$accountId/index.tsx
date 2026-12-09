@@ -3,6 +3,7 @@ import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-q
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { api, type Card, type LogicalCard, ok } from "../../../../api.ts";
 import { CardFace } from "../../../../components/CardFace.tsx";
+import { LiveBalance } from "../../../../components/LiveBalance.tsx";
 import { AnchorLink } from "../../../../components/links.tsx";
 import { GapBadge, MissingBadge, TransientBadge } from "../../../../components/status.tsx";
 import { accessOf } from "../../../../lib/access.ts";
@@ -36,7 +37,7 @@ function Overview() {
         <NoCards
           accountId={accountId}
           archived={account.archivedAt !== null}
-          canSync={accessOf(account.access).canOnAnyCard("card.sync")}
+          canSync={accessOf(account.access).can("account.sync")}
         />
       ) : (
         <SimpleGrid cols={{ base: 1, sm: 2, xl: 3 }}>
@@ -128,7 +129,7 @@ function LogicalCardPanel({
           params={params}
           style={{ color: "inherit", textDecoration: "none" }}
         >
-          <CardFace card={current} balanceCents={logical.reportedCents} />
+          <CardFace card={current} balanceCents={logical.live?.cents ?? logical.reportedCents} />
         </Link>
         <Group gap="xs">
           <AnchorLink to="/a/$accountId/c/$logicalCardId" params={params} fw={700} size="lg" c="inherit">
@@ -143,6 +144,7 @@ function LogicalCardPanel({
             </AnchorLink>
           )}
         </Group>
+        <LiveBalance logical={logical} />
         {balance ? (
           <Group gap="xs">
             <Text size="sm" c="dimmed">

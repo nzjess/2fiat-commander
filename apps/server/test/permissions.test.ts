@@ -230,7 +230,8 @@ const CASES: RouteCase[] = [
     allowed: OWNER,
     on: () => ({ path: "/replacement", body: { token: NEW_TOKEN } }),
   },
-  { route: "POST /syncs", allowed: WORKERS, on: () => ({ path: "/syncs" }) },
+  { route: "POST /syncs", allowed: OWNER, on: () => ({ path: "/syncs" }) },
+  { route: "POST /balances", allowed: ANY, on: () => ({ path: "/balances" }) },
   { route: "GET /syncs", allowed: ANY, on: () => ({ path: "/syncs" }) },
   { route: "GET /syncs/:syncId", allowed: ANY, on: () => ({ path: "/syncs/1" }) },
 
@@ -1091,7 +1092,7 @@ describe("what the account says about the user's access", () => {
     expect(manager.account).toEqual(["account.view", "fees.edit", "categories.manage"]);
     const member = (await account(w, "member")).access;
     expect(member.account).toEqual(["account.view"]);
-    expect(member.everyCard).toEqual(["card.view"]);
+    expect(member.everyCard).toEqual(["card.view", "card.refreshBalance"]);
   });
 
   test("someone with a role on one card gets nothing on the account or every card", async () => {
@@ -1102,7 +1103,7 @@ describe("what the account says about the user's access", () => {
     expect(access.cards[0]).toMatchObject({ logicalCardId: w.a.logicalCardId, role: "manager" });
     expect(access.cards[0]?.permissions).toContain("card.adjust");
     const member = (await account(w, "cardMember")).access;
-    expect(member.cards[0]?.permissions).toEqual(["card.view"]);
+    expect(member.cards[0]?.permissions).toEqual(["card.view", "card.refreshBalance"]);
   });
 
   test("the account list carries each account's access", async () => {

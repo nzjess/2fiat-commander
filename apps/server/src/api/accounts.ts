@@ -156,7 +156,7 @@ export function accountScopedRoutes(deps: AppDeps) {
         },
       )
       // Starts a sync (or joins the running one) and returns straight away: poll the sync for its outcome.
-      .post("/syncs", requireAnyCard("card.sync"), (c) => {
+      .post("/syncs", requireAccount("account.sync"), (c) => {
         const { syncId } = runner.start(c.var.account.id, "manual");
         return c.json(
           syncDto(
@@ -165,6 +165,12 @@ export function accountScopedRoutes(deps: AppDeps) {
           ),
           202,
         );
+      })
+      // Fetches 2fiat's live balances (at most once a minute per account) and returns once they're stored; read them
+      // from the cards. Open to anyone who can see a card: it changes nothing but what "balance now" shows.
+      .post("/balances", requireAnyCard("card.refreshBalance"), async (c) => {
+        await runner.refreshBalances(c.var.account.id);
+        return c.body(null, 204);
       })
       .get(
         "/syncs",

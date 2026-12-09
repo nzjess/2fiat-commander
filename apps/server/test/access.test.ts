@@ -41,9 +41,14 @@ describe("resolveAccess", () => {
     expect(cardActions(CARD, onAccount("manager"))).toEqual([...CARD_PERMISSIONS]);
   });
 
-  test("an account member only sees", () => {
+  test("an account member only sees, and refreshes the live balances", () => {
     expect(accountActions(onAccount("member"))).toEqual(["account.view"]);
-    expect(cardActions(CARD, onAccount("member"))).toEqual(["card.view"]);
+    expect(cardActions(CARD, onAccount("member"))).toEqual(["card.view", "card.refreshBalance"]);
+  });
+
+  test("only an owner can start a full sync", () => {
+    expect(ROLES.filter((role) => resolveAccess([onAccount(role)]).can("account.sync"))).toEqual(["owner"]);
+    expect(resolveAccess([onCard("manager")]).can("account.sync")).toBe(false);
   });
 
   test.each(ROLES)("a %s of the account sees all cards, including ones with no grant", (role) => {
@@ -61,15 +66,17 @@ describe("resolveAccess", () => {
     expect(access.seesAllCards).toBe(false);
     expect(access.accountRole).toBeNull();
     expect(access.grantedCardIds).toEqual([CARD]);
-    expect(access.canOnAnyCard("card.sync")).toBe(true);
+    expect(access.canOnAnyCard("card.refreshBalance")).toBe(true);
+    expect(access.can("account.sync")).toBe(false);
   });
 
   test("a card member only sees their card", () => {
     const grant = onCard("member");
-    expect(cardActions(CARD, grant)).toEqual(["card.view"]);
+    expect(cardActions(CARD, grant)).toEqual(["card.view", "card.refreshBalance"]);
     expect(cardActions(OTHER_CARD, grant)).toEqual([]);
     expect(accountActions(grant)).toEqual([]);
-    expect(resolveAccess([grant]).canOnAnyCard("card.sync")).toBe(false);
+    expect(resolveAccess([grant]).canOnAnyCard("card.refreshBalance")).toBe(true);
+    expect(resolveAccess([grant]).can("account.sync")).toBe(false);
   });
 
   test("grants add up: an account member who manages one card can change that card and only see the rest", () => {

@@ -5,6 +5,8 @@ import { accounts, grants } from "./db/schema.ts";
 /** Actions on the account as a whole: only a grant on the whole account can allow them. */
 export const ACCOUNT_PERMISSIONS = [
   "account.view",
+  /** A full sync: every new row from 2fiat. Slow, and the most likely thing to meet 2fiat's rate limit. */
+  "account.sync",
   "grants.manage",
   "account.replace",
   "account.rename",
@@ -23,7 +25,8 @@ export const CARD_PERMISSIONS = [
   "card.adjust",
   "card.openingBalance",
   "card.setCurrent",
-  "card.sync",
+  /** Fetching 2fiat's live balances: one request, at most once a minute per account, never reconciled. */
+  "card.refreshBalance",
 ] as const;
 export type CardPermission = (typeof CARD_PERMISSIONS)[number];
 
@@ -31,7 +34,7 @@ export type CardPermission = (typeof CARD_PERMISSIONS)[number];
 const ROLE_PERMISSIONS = {
   owner: [...ACCOUNT_PERMISSIONS, ...CARD_PERMISSIONS],
   manager: ["account.view", "fees.edit", "categories.manage", ...CARD_PERMISSIONS],
-  member: ["account.view", "card.view"],
+  member: ["account.view", "card.view", "card.refreshBalance"],
 } as const satisfies Record<string, readonly (AccountPermission | CardPermission)[]>;
 
 export type Role = keyof typeof ROLE_PERMISSIONS;
@@ -60,7 +63,7 @@ export interface Access {
   canOnCard(permission: CardPermission, logicalCardId: number): boolean;
   /** Through a grant on the whole account. */
   canOnEveryCard(permission: CardPermission): boolean;
-  /** For what is account-wide but open to grants on a card, such as starting a sync. */
+  /** For what is account-wide but open to grants on a card, such as refreshing the live balances. */
   canOnAnyCard(permission: CardPermission): boolean;
 }
 
